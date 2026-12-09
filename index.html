@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="在浏览器探索微缩海洋地球，点一下水域，让鱼群朝你游来。" />
+    <meta name="theme-color" content="#081520" />
+    <title>微缩海洋地球</title>
+  </head>
+  <body>
+    <main>
+      <canvas id="earth" aria-label="可拖拽旋转的三维海洋地球"></canvas>
+      <section class="console" aria-label="海洋地球控制面板">
+        <header>
+          <h1>微缩海洋地球</h1>
+          <p id="status" role="status">正在构建海洋地球…</p>
+        </header>
+        <div class="views" role="group" aria-label="视角">
+          <button type="button" data-view="space" aria-pressed="true">外太空</button>
+          <button type="button" data-view="land" aria-pressed="false">陆地</button>
+          <button type="button" data-view="water" aria-pressed="false">水下</button>
+          <button type="button" data-view="fish" aria-pressed="false">跟随鱼群</button>
+        </div>
+        <div class="controls">
+          <label for="fish-count">鱼群</label>
+          <input id="fish-count" type="range" min="20" max="240" step="10" value="150" />
+          <output id="fish-count-label" for="fish-count">150</output>
+          <button type="button" id="light" aria-label="切换昼夜">晴昼</button>
+          <button type="button" id="reset">复位</button>
+        </div>
+        <p class="hint" id="controls-hint">拖拽旋转 · 滚轮或双指缩放</p>
+      </section>
+    </main>
+    <script type="module" src="./src/app.js"></script>
+  </body>
+</html>
