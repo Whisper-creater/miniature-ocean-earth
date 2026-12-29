@@ -1,206 +1,365 @@
-import * as THREE from "three";
-import { lightingPresets, planetConfig } from "./config.js";
-import { createFishMeshes } from "./fish-mesh.js";
-import { createFishSchool } from "./fish-school.js";
-import { createView } from "./view.js";
-import { createMarineGiants } from "./world/marine-giants.js";
-import { createOceanAndAtmosphere } from "./world/ocean-atmosphere.js";
-import { createOceanCurrents } from "./world/ocean-currents.js";
-import { sampleCrustRadiusVec } from "./world/planet-field.js";
-import { createPlanetaryCrust } from "./world/planetary-crust.js";
+import { createOcean } from "./ocean.js";
+import { createAlbum } from "./album.js";
+import { bindWater, setupSound } from "./controls.js";
+import { dives, tools } from "./expedition.js";
+import { setupRecorder } from "./recorder.js";
 import "./styles.css";
 
-const canvas = document.querySelector("#earth");
-const status = document.querySelector("#status");
-
-try {
-  start();
-} catch (error) {
-  status.textContent = "无法启动 3D 场景，请确认浏览器已启用 WebGL。";
-  throw error;
+const $ = (id) => document.getElementById(id);
+const root = document.body;
+const canvas = $("sea");
+let noticeTimer;
+function notify(message) {
+  clearTimeout(noticeTimer);
+  $("notice").hidden = false;
+  $("notice").textContent = message;
+  noticeTimer = setTimeout(() => {
+    $("notice").hidden = true;
+  }, 2300);
 }
 
-function start() {
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x070e1b);
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6));
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-
-  const sun = new THREE.DirectionalLight(0xffffff, 2);
-  const fill = new THREE.HemisphereLight(0xcfe9ff, 0x34537d, 1.3);
-  scene.add(sun, fill);
-
-  const terrain = createPlanetaryCrust(scene);
-  const ocean = createOceanAndAtmosphere(scene);
-  const currents = createOceanCurrents(scene);
-  const wildlife = createMarineGiants(scene);
-  const clock = new THREE.Clock();
-  const countInput = document.querySelector("#fish-count");
-  const countLabel = document.querySelector("#fish-count-label");
-  const lightButton = document.querySelector("#light");
-  const hint = document.querySelector("#controls-hint");
-  const viewButtons = [...document.querySelectorAll("[data-view]")];
-  const school = createFishSchool(countInput.valueAsNumber);
-  const renderFish = createFishMeshes(scene);
-  const view = createView(canvas, school);
-
-  const { camera } = view;
-  const raycaster = new THREE.Raycaster();
-  const screen = new THREE.Vector2();
-  const sea = new THREE.Sphere(new THREE.Vector3(), planetConfig.seaRadius);
-  const hit = new THREE.Vector3();
-  const target = new THREE.Vector3();
-  const up = new THREE.Vector3();
-  const zAxis = new THREE.Vector3(0, 0, 1);
-  const markerMaterial = new THREE.MeshBasicMaterial({
-    color: 0xa8fff2, side: THREE.DoubleSide, transparent: true, opacity: 0.8, depthWrite: false, toneMapped: false,
+async function start() {
+  const total = $("quantity");
+  const quality = $("quality");
+  const meter = $("meter");
+  const stats = $("stats");
+  total.value = window.innerWidth < 700 ? 900 : 1600;
+  if (location.hash === "#native") quality.value = "native";
+  try {
+    const saved = JSON.parse(localStorage.getItem("shoal-preferences"));
+    if (saved) {
+      quality.value = saved.quality;
+      $("volume").value = saved.volume;
+      meter.checked = saved.meter;
+      total.value = saved.count;
+    }
+  } catch {
+    // Private browsing can disable persistent settings.
+  }
+  function saveSettings() {
+    try {
+      localStorage.setItem(
+        "shoal-preferences",
+        JSON.stringify({
+          quality: quality.value,
+          volume: $("volume").value,
+          meter: meter.checked,
+          count: total.value,
+        }),
+      );
+    } catch {
+      // The selected settings still apply to this session.
+    }
+  }
+  for (const control of [quality, $("volume"), meter, total]) control.addEventListener("change", saveSettings);
+  $("amount").value = total.value;
+  const ocean = await createOcean(canvas, total.valueAsNumber, quality);
+  let fps = 0,
+    samples = 0,
+    elapsed = 0,
+    slowFrames = 0;
+  function refreshStats() {
+    const size = canvas.width + " × " + canvas.height;
+    const mode = {
+      auto: "自动平衡清晰度与流畅度",
+      speed: "降低渲染开销，适合高刷屏",
+      native: "四倍抗锯齿，显卡负载较高",
+    };
+    $("resolution").textContent = size + "　" + mode[quality.value];
+    stats.hidden = !meter.checked;
+    if (meter.checked) stats.textContent = (fps || "…") + " FPS · " + size;
+  }
+  function monitor(seconds) {
+    samples++;
+    elapsed += seconds;
+    if (seconds > 0.0255) slowFrames++;
+    if (elapsed < 1) return;
+    fps = Math.round(samples / elapsed);
+    ocean.display.adapt(fps, slowFrames / samples);
+    refreshStats();
+    samples = elapsed = slowFrames = 0;
+  }
+  quality.onchange = () => {
+    ocean.display.reset();
+    // Rendering is paused while the dialog is open. Repaint the resized
+    // canvas now so its background stays visible behind the settings.
+    ocean.draw();
+    samples = elapsed = slowFrames = fps = 0;
+    refreshStats();
+  };
+  meter.onchange = refreshStats;
+  window.addEventListener("resize", refreshStats);
+  refreshStats();
+  let region = 0,
+    target = -1,
+    tool = "feed";
+  let diving = false,
+    idle = 0,
+    delay = 0,
+    lastPhoto = -1;
+  let last = performance.now();
+  const now = () => performance.now() / 1000;
+  const sfx = setupSound(notify);
+  const awaken = () => {
+    idle = 0;
+  };
+  const { chase } = ocean.school;
+  const paint = bindWater(canvas, ocean, () => (chase.active ? "feed" : tool), awaken, sfx);
+  const album = await createAlbum(notify, selectShot);
+  const recorder = setupRecorder(canvas, ocean, album, () => region, notify);
+  const buttons = [...document.querySelectorAll("[data-tool]")];
+  const records = dives.map((site) => {
+    try {
+      return Number(localStorage.getItem("shoal-" + site.file));
+    } catch {
+      return 0;
+    }
   });
-  const marker = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.47, 48), markerMaterial);
-  marker.renderOrder = 10;
-  marker.visible = false;
-  scene.add(marker);
 
-  let markerAge = 0;
-  let lightIndex = 0;
-  let pointer = null;
-  let time = 0;
-  const hints = {
-    space: "拖拽旋转 · 滚轮或双指缩放",
-    land: "拖拽环视 · WASD 移动",
-    water: "拖拽环视 · WASD 游动 · Q / E 升降",
-    fish: "拖拽调整跟随角度 · 再点视角按钮换鱼",
+  function endChase() {
+    if (!chase.active) return;
+    chase.cancel();
+    root.classList.remove("playing");
+    $("play").setAttribute("aria-pressed", "false");
+    $("play").querySelector("span").textContent = "追光";
+    $("race").hidden = true;
+    $("hint").textContent = tools[tool];
+    awaken();
+  }
+
+  function raceUI() {
+    const seconds = chase.elapsed.toFixed(1);
+    $("timer").textContent = seconds + " 秒";
+    $("gates").textContent = "穿环　" + chase.stage + " / " + chase.count;
+    if (!chase.finished) return;
+    const record = !records[region] || chase.elapsed < records[region];
+    if (record) {
+      records[region] = chase.elapsed;
+      try {
+        localStorage.setItem("shoal-" + dives[region].file, String(chase.elapsed));
+      } catch {
+        // Keep this session's best while local storage is disabled.
+      }
+    }
+    endChase();
+    ocean.callPod();
+    notify((record ? "新纪录 " : "五环完成 ") + seconds + " 秒　海豚来了！");
+  }
+
+  $("play").onclick = () => {
+    if (diving) return;
+    if (chase.active) return endChase();
+    if (root.classList.contains("hidden")) toggleHUD();
+    ocean.startChase();
+    root.classList.add("playing");
+    $("play").setAttribute("aria-pressed", "true");
+    $("play").querySelector("span").textContent = "结束";
+    $("race").hidden = false;
+    $("zoom").hidden = true;
+    $("hint").textContent = "拖动带领发光的鱼穿过五道气泡环，唤来海豚";
+    $("best").textContent = records[region] ? "最佳 " + records[region].toFixed(1) + " 秒" : "";
+    raceUI();
   };
 
-  function setLight() {
-    const preset = lightingPresets[lightIndex];
-    sun.position.copy(preset.isNight ? preset.moonDirection : preset.sunDirection);
-    sun.color.copy(preset.sunColor);
-    sun.intensity = preset.intensity;
-    fill.intensity = preset.fill;
-    ocean.applyLightingPreset(preset);
-    terrain.setNightMode(preset.isNight);
-    lightButton.textContent = preset.label;
+  function useTool(name) {
+    endChase();
+    tool = name;
+    for (const b of buttons) b.setAttribute("aria-pressed", String(b.dataset.tool === tool));
+    $("hint").textContent = tools[name];
+    if (matchMedia("(max-width:900px)").matches) notify(tools[name]);
   }
 
-  function syncView() {
-    for (const button of viewButtons) button.setAttribute("aria-pressed", String(view.mode === button.dataset.view));
-    hint.textContent = hints[view.mode];
-  }
-
-  function resize() {
-    renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
-    view.resize(canvas.clientWidth, canvas.clientHeight);
-  }
-
-  function pointInWater(x, y) {
-    const bounds = canvas.getBoundingClientRect();
-    if (x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom) return false;
-    screen.set((x - bounds.left) / bounds.width * 2 - 1, 1 - (y - bounds.top) / bounds.height * 2);
-    camera.updateMatrixWorld();
-    raycaster.setFromCamera(screen, camera);
-    const ray = raycaster.ray;
-    if (camera.position.length() >= sea.radius + 0.03) {
-      if (!ray.intersectSphere(sea, hit)) return false;
-      const distance = hit.distanceTo(ray.origin);
-      for (let length = 0.18; length < distance; length += 0.26) {
-        ray.at(length, target);
-        if (target.length() <= sampleCrustRadiusVec(up.copy(target).normalize())) return false;
-      }
-      up.copy(hit).normalize();
-      if (sampleCrustRadiusVec(up) >= sea.radius - 0.05) return false;
-      target.copy(hit).setLength(sea.radius - 0.77);
-      return true;
-    }
-
-    let wet = false;
-    for (let length = 0.32; length <= 5.8; length += 0.18) {
-      ray.at(length, hit);
-      const radius = hit.length();
-      if (radius >= sea.radius || radius <= sampleCrustRadiusVec(up.copy(hit).normalize())) break;
-      target.copy(hit);
-      wet = true;
-    }
-    return wet;
-  }
-
-  function summonAt(x, y) {
-    const fromAbove = camera.position.length() >= sea.radius + 0.03;
-    const destination = pointInWater(x, y) && school.summon(target);
-    if (!destination) {
-      status.textContent = "点选水域，召集鱼群";
+  function guide() {
+    const site = dives[region];
+    if (ocean.dolphinsInFrame() && !album.has(region, 3)) {
+      $("task").textContent = "海豚同游";
+      $("progress").textContent = "特别篇";
+      $("instruction").textContent = "两只同框，按下快门";
+      $("mission").classList.add("found");
       return;
     }
-    up.copy(destination).normalize();
-    marker.position.copy(destination);
-    if (fromAbove) marker.position.setLength(sea.radius + 0.065);
-    marker.quaternion.setFromUnitVectors(zAxis, up);
-    markerAge = 0;
-    marker.visible = true;
-    status.textContent = "已设置集合点，鱼群向标记游动";
+    const count = site.shots.filter((_, i) => album.has(region, i)).length;
+    if (target < 0 || album.has(region, target)) {
+      target = site.shots.findIndex((_, i) => !album.has(region, i));
+    }
+    const done = target < 0;
+    const ready = !done && ocean.moments()[target];
+    $("progress").textContent = `${count}/3`;
+    $("task").textContent = done ? "本区已拍齐" : site.shots[target][0];
+    $("mission").classList.toggle("found", ready);
+    $("instruction").textContent = done ? "查看拍摄图鉴" : ready ? "已入镜，按下快门" : site.shots[target][1];
   }
 
-  canvas.addEventListener("pointerdown", event => {
-    pointer = event.isPrimary && event.button === 0 ? { id: event.pointerId, x: event.clientX, y: event.clientY } : null;
-  });
-  canvas.addEventListener("pointermove", event => {
-    if (pointer?.id === event.pointerId && Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) > 6) pointer = null;
-  });
-  canvas.addEventListener("pointercancel", () => { pointer = null; });
-  canvas.addEventListener("pointerup", event => {
-    if (pointer?.id === event.pointerId) summonAt(event.clientX, event.clientY);
-    pointer = null;
-  });
+  async function dive(index) {
+    if (diving || index === region) return;
+    endChase();
+    recorder.stop();
+    diving = true;
+    root.classList.add("diving");
+    await new Promise((resolve) => setTimeout(resolve, 340));
+    try {
+      await ocean.setHabitat(index);
+      region = index;
+      target = -1;
+      const site = dives[index];
+      $("site").textContent = site.name;
+      $("subtitle").textContent = site.subtitle;
+      $("chapter").textContent = `0${index + 1}`;
+      $("zoom").hidden = true;
+      ocean.update(0);
+      guide();
+    } catch {
+      notify("这片海域未能载入");
+    } finally {
+      diving = false;
+      root.classList.remove("diving");
+      awaken();
+    }
+  }
 
-  countInput.addEventListener("input", () => {
-    school.setCount(countInput.valueAsNumber);
-    countLabel.value = countInput.value;
-  });
-  for (const button of viewButtons) {
-    button.addEventListener("click", () => {
-      if (view.mode === "fish" && button.dataset.view === "fish") view.nextFish();
-      else view.choose(button.dataset.view);
-      syncView();
+  async function selectShot(index, i) {
+    await dive(index);
+    if (region !== index) return;
+    if (i === 3) {
+      endChase();
+      $("play").click();
+      return;
+    }
+    target = i;
+    const names = [
+      ["feed", "feed", "pulse"],
+      ["feed", "vortex", "feed"],
+      ["pulse", "pulse", "vortex"],
+    ];
+    useTool(names[region][i]);
+    guide();
+    notify(dives[region].shots[i][1]);
+  }
+
+  function photograph() {
+    if (diving || now() - lastPhoto < 0.32) return;
+    lastPhoto = now();
+    awaken();
+    sfx("shutter");
+    album.capture(ocean.photograph(), region, [...ocean.moments(), ocean.dolphinsInFrame()]).then(guide);
+    $("flash").animate([{ opacity: 0.33 }, { opacity: 0 }], { duration: 265, easing: "ease-out" });
+    $("shutter").animate([{ transform: "scale(.86)" }, { transform: "none" }], { duration: 180 });
+  }
+
+  let fade;
+  function showControl() {
+    if ($("show").hidden) return;
+    $("show").classList.remove("dim");
+    clearTimeout(fade);
+    fade = setTimeout(() => $("show").classList.add("dim"), 2400);
+  }
+  function toggleHUD() {
+    const hidden = root.classList.toggle("hidden");
+    $("show").hidden = !hidden;
+    $("hud").inert = hidden;
+    showControl();
+  }
+  $("show").onclick = $("hide").onclick = toggleHUD;
+  window.addEventListener("pointermove", showControl);
+  window.addEventListener("pointerdown", awaken);
+  for (const b of buttons) b.onclick = () => useTool(b.dataset.tool);
+  $("next").onclick = () => dive((region + 1) % dives.length);
+  $("previous").onclick = () => dive((region + dives.length - 1) % dives.length);
+  $("shutter").onclick = photograph;
+  total.oninput = () => {
+    $("amount").value = total.value;
+    ocean.school.setCount(total.valueAsNumber);
+  };
+  $("settings").onclick = () => {
+    const gpu = ocean.display.adapterName();
+    $("adapter").textContent = gpu ? "当前显卡　" + gpu : "";
+    $("preferences").showModal();
+  };
+  for (const dialog of document.querySelectorAll("dialog")) {
+    dialog.querySelector(".close").onclick = () => dialog.close();
+    dialog.addEventListener("close", () => {
+      awaken();
+      guide();
+    });
+    dialog.addEventListener("click", (e) => {
+      if (e.target !== dialog) return;
+      const rect = dialog.getBoundingClientRect();
+      if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom)
+        dialog.close();
     });
   }
-  lightButton.addEventListener("click", () => {
-    lightIndex = (lightIndex + 1) % lightingPresets.length;
-    setLight();
-  });
-  document.querySelector("#reset").addEventListener("click", () => {
-    view.reset();
-    school.clearTarget();
-    marker.visible = false;
-    status.textContent = "点选水域，召集鱼群";
-    syncView();
-  });
-
-  function animate() {
-    const dt = Math.min(clock.getDelta(), 0.07);
-    time += dt;
-    school.update(dt);
-    view.update(dt);
-    renderFish(school.fish, time);
-    const preset = lightingPresets[lightIndex];
-    terrain.update(time, sun.position, Number(preset.isNight));
-    ocean.update(time, camera.position, sun.position, preset.moonDirection);
-    currents.update(dt, null, null, camera.position.length());
-    wildlife.update(time);
-    if (marker.visible) {
-      markerAge += dt;
-      const pulse = (markerAge % 1.25) / 1.25;
-      marker.scale.setScalar(0.85 + pulse * 1.75);
-      markerMaterial.opacity = 0.92 * (1 - pulse * 0.76);
-      marker.visible = markerAge < 5;
+  $("screen").hidden = !document.fullscreenEnabled;
+  $("screen").onclick = async () => {
+    if (!document.fullscreenEnabled) return;
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch {
+      notify("当前窗口不支持全屏");
     }
-    renderer.render(scene, camera);
-  }
+  };
+  document.addEventListener("fullscreenchange", () => {
+    const full = Boolean(document.fullscreenElement);
+    $("screen")
+      .querySelector("use")
+      .setAttribute("href", full ? "#i-collapse" : "#i-expand");
+    $("screen").setAttribute("aria-label", full ? "退出全屏" : "全屏");
+  });
 
-  window.addEventListener("resize", resize);
-  resize();
-  setLight();
-  syncView();
-  status.textContent = "点选水域，召集鱼群";
-  renderer.setAnimationLoop(animate);
+  const shortcuts = {
+    KeyG: "play",
+    KeyH: "hide",
+    KeyM: "sound",
+    KeyF: "screen",
+    KeyA: "album",
+    Space: "shutter",
+    ArrowLeft: "previous",
+    ArrowRight: "next",
+  };
+  window.addEventListener("keydown", (e) => {
+    if (e.metaKey || e.altKey || e.ctrlKey || document.querySelector("dialog[open]")) return;
+    awaken();
+    if (e.code === "Escape") {
+      if (root.classList.contains("hidden")) toggleHUD();
+      else endChase();
+    }
+    if (e.code === "KeyR" && !e.repeat && !diving) recorder.toggle();
+    if (shortcuts[e.code]) {
+      e.preventDefault();
+      if (!e.repeat) $(shortcuts[e.code]).click();
+    } else if (["Digit1", "Digit2", "Digit3", "Digit4"].includes(e.code)) {
+      buttons[Number(e.code.slice(-1)) - 1].click();
+    }
+  });
+
+  function frame(t) {
+    const raw = Math.max(0, (t - last) / 1000);
+    const dt = Math.min(0.075, raw);
+    last = t;
+    if (!diving && !document.querySelector("dialog[open]")) {
+      idle += dt;
+      if (raw > 0 && raw < 0.5) monitor(raw);
+      paint();
+      const stage = chase.stage;
+      ocean.update(dt * ($("slow").checked && !chase.active ? 0.42 : 1));
+      if (chase.stage > stage) sfx("pulse");
+      recorder.frame(t);
+      delay += dt;
+      if (delay > 0.15) {
+        delay = 0;
+        if (chase.active) raceUI();
+        else guide();
+      }
+      if (!chase.active && $("tour").checked && idle > 60) dive((region + 1) % dives.length);
+    } else recorder.stop();
+    requestAnimationFrame(frame);
+  }
+  guide();
+  root.classList.add("ready");
+  requestAnimationFrame(frame);
 }
+
+start().catch((error) => {
+  $("loading").textContent = "无法进入海洋，请检查 WebGL 2 和资源加载。";
+  console.error(error);
+});

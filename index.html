@@ -2,35 +2,132 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="在浏览器探索微缩海洋地球，点一下水域，让鱼群朝你游来。" />
-    <meta name="theme-color" content="#081520" />
-    <title>微缩海洋地球</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#031a2b" />
+    <meta name="description" content="在珊瑚海、暮光海森和月光深湾，引导游动的鱼群，拍下鲸鲨、蝠鲼与水母。" />
+    <title>洄游 · SHOAL</title>
+    <link rel="icon" href="./src/media/mark.svg" type="image/svg+xml" />
   </head>
   <body>
-    <main>
-      <canvas id="earth" aria-label="可拖拽旋转的三维海洋地球"></canvas>
-      <section class="console" aria-label="海洋地球控制面板">
+    <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+      <symbol id="i-shutter" viewBox="0 0 24 24"><path d="M8 6l1.4-2h5.2L16 6h3.6A2.4 2.4 0 0122 8.4v9.2a2.4 2.4 0 01-2.4 2.4H4.4A2.4 2.4 0 012 17.6V8.4A2.4 2.4 0 014.4 6Z"/><circle cx="12" cy="13" r="4.2"/></symbol>
+      <symbol id="i-mute" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3Zm13 1 5 5m0-5-5 5"/></symbol>
+      <symbol id="i-audio" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3Zm13-1a6 6 0 010 8m3-11a10 10 0 010 14"/></symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></symbol>
+      <symbol id="i-hide" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+      <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5"/></symbol>
+      <symbol id="i-collapse" viewBox="0 0 24 24"><path d="M3 9h6V3m6 0v6h6m0 6h-6v6M9 21v-6H3"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="M5 5l14 14m0-14L5 19"/></symbol>
+      <symbol id="i-previous" viewBox="0 0 24 24"><path d="m14 5-7 7 7 7"/></symbol>
+      <symbol id="i-next" viewBox="0 0 24 24"><path d="m10 5 7 7-7 7"/></symbol>
+      <symbol id="i-feed" viewBox="0 0 24 24"><circle cx="9" cy="4.8" r="1.4"/><circle cx="16.1" cy="6.6" r="1.1"/><circle cx="12.2" cy="10.9" r="1.3"/><path d="M2 15q2.5-2.3 5 0t5 0 5 0 5 0M2 19.2q2.5-2.3 5 0t5 0 5 0 5 0"/></symbol>
+      <symbol id="i-vortex" viewBox="0 0 24 24"><path d="M20 5.7C16 1 6 2.5 3 8.5-1 17 12 22 17 15.5c3.5-4.8-4-9.2-7.1-5.9-2 2.2.5 4.4 2.5 3.3M4.5 19.2C12 24 22 19 22 11.8"/></symbol>
+      <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M5.8 5.1A9.5 9.5 0 005.8 19M18.2 5.1a9.5 9.5 0 010 13.9M8.7 8a5.4 5.4 0 000 8m6.6-8a5.4 5.4 0 010 8"/><circle cx="12" cy="12" r="1.4"/></symbol>
+      <symbol id="i-draw" viewBox="0 0 24 24"><path d="m5 14 11-11a2.8 2.8 0 014 4L9 18l-6 2zm9-9 4 4M5 14l4 4m4 2h8"/></symbol>
+      <symbol id="i-chase" viewBox="0 0 24 24"><path d="M17.4 5.1A8.8 8.8 0 1 1 9 3.7M15 1v4m-2-2h4M8 14l3-1.4L13 8l.7 4 3.5 1.4-3.4 1.1L12 18l-.8-2.9z"/></symbol>
+      <symbol id="i-album" viewBox="0 0 24 24"><rect x="6" y="3" width="15" height="15" rx="2.5"/><path d="m6 14 4-4 3 3 2-2 6 5M3 7v11a3 3 0 003 3h11"/><circle cx="16.5" cy="7.4" r="1"/></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+      <symbol id="i-focus" viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 012-2h3m8 0h3a2 2 0 012 2v3m0 8v3a2 2 0 01-2 2h-3M3 16v3a2 2 0 002 2h3"/><circle cx="12" cy="12" r="4"/></symbol>
+    </svg>
+    <main id="ocean">
+      <canvas id="sea" aria-label="互动海洋。左键拖动引导鱼群，右键拖动平移视角，滚轮或双指变焦，空格拍照。"></canvas>
+      <div id="curtain"><img src="./src/media/mark.svg" alt=""/><p id="loading">正在下潜…</p></div>
+      <div id="hud">
         <header>
-          <h1>微缩海洋地球</h1>
-          <p id="status" role="status">正在构建海洋地球…</p>
+          <div class="brand"><img src="./src/media/mark.svg" alt=""/><h1>洄游</h1><span>SHOAL</span></div>
+          <nav aria-label="观赏设置">
+            <button class="glass" id="play" title="引鱼穿过五道气泡环，呼唤海豚 G" aria-pressed="false"><svg><use href="#i-chase"/></svg><span>追光</span></button>
+            <button class="round" id="sound" aria-label="环境音" aria-pressed="false" title="环境音 M"><svg><use href="#i-mute"/></svg></button>
+            <button class="round" id="settings" aria-label="设置与操作" title="设置与操作"><svg><use href="#i-settings"/></svg></button>
+            <button class="round" id="hide" aria-label="隐藏界面" title="隐藏界面 H"><svg><use href="#i-hide"/></svg></button>
+            <button class="round" id="screen" aria-label="全屏" title="全屏 F"><svg><use href="#i-expand"/></svg></button>
+            <button class="glass" id="album" title="摄影手册 A" aria-label="相册"><svg><use href="#i-album"/></svg><span>相册</span><span id="total">0</span></button>
+          </nav>
         </header>
-        <div class="views" role="group" aria-label="视角">
-          <button type="button" data-view="space" aria-pressed="true">外太空</button>
-          <button type="button" data-view="land" aria-pressed="false">陆地</button>
-          <button type="button" data-view="water" aria-pressed="false">水下</button>
-          <button type="button" data-view="fish" aria-pressed="false">跟随鱼群</button>
-        </div>
-        <div class="controls">
-          <label for="fish-count">鱼群</label>
-          <input id="fish-count" type="range" min="20" max="240" step="10" value="150" />
-          <output id="fish-count-label" for="fish-count">150</output>
-          <button type="button" id="light" aria-label="切换昼夜">晴昼</button>
-          <button type="button" id="reset">复位</button>
-        </div>
-        <p class="hint" id="controls-hint">拖拽旋转 · 滚轮或双指缩放</p>
-      </section>
+        <output id="stats" hidden aria-live="off"></output>
+        <footer>
+          <section id="region" aria-label="选择海域">
+            <div class="eyebrow"><span id="chapter">01</span><i></i><span id="subtitle">CORAL SEA</span></div>
+            <div class="place"><h2 id="site">珊瑚海</h2>
+              <button class="round" id="previous" aria-label="上一片海域" title="上一片海域 ←"><svg><use href="#i-previous"/></svg></button>
+              <button class="round" id="next" aria-label="下一片海域" title="下一片海域 →"><svg><use href="#i-next"/></svg></button>
+            </div>
+          </section>
+          <section class="actions" aria-label="水下操作">
+            <p id="hint">轻点投喂，拖动引导鱼群</p>
+            <div class="dock glass">
+              <div id="race" hidden>
+                <strong id="gates"></strong><span id="timer"></span><span id="best"></span>
+              </div>
+              <div class="tools" role="group" aria-label="互动方式">
+                <button data-tool="feed" aria-pressed="true" title="投喂 1"><svg><use href="#i-feed"/></svg>投喂</button>
+                <button data-tool="vortex" aria-pressed="false" title="漩涡 2"><svg><use href="#i-vortex"/></svg>漩涡</button>
+                <button data-tool="pulse" aria-pressed="false" title="惊散 3"><svg><use href="#i-pulse"/></svg>惊散</button>
+                <button data-tool="draw" aria-pressed="false" title="手绘 4"><svg><use href="#i-draw"/></svg>手绘</button>
+              </div>
+              <button id="shutter" title="点击拍照，长按录制 8 秒短片" aria-label="拍照，长按录制短片"><svg><use href="#i-shutter"/></svg></button>
+            </div>
+          </section>
+          <button id="mission" title="查看全部拍摄目标">
+            <span class="task-line"><svg><use href="#i-focus"/></svg><strong id="task"></strong><span id="progress"></span></span>
+            <span id="instruction"></span>
+          </button>
+        </footer>
+      </div>
+      <button class="round" id="show" title="显示界面 H" aria-label="显示界面" hidden><svg><use href="#i-hide"/></svg></button>
+      <button id="zoom" class="glass" hidden title="复位视角和焦距">1×</button>
+      <button id="recording" class="glass" title="停止录制" hidden></button>
+      <div id="flash"></div>
+      <div id="notice" role="status" hidden></div>
     </main>
+    <dialog id="preferences" aria-labelledby="options-title">
+      <div class="dialog-title"><h2 id="options-title">观赏设置</h2>
+        <button class="round close" aria-label="关闭"><svg><use href="#i-close"/></svg></button>
+      </div>
+      <label for="quality">画面质量
+        <select id="quality">
+          <option value="auto">自适应</option>
+          <option value="speed">优先流畅</option>
+          <option value="native">原生分辨率</option>
+        </select>
+      </label>
+      <p id="resolution"></p>
+      <p id="adapter"></p>
+      <label for="meter">显示帧率和分辨率 <input id="meter" type="checkbox" /></label>
+      <label for="volume">海浪与交互音量 <output id="level">24%</output></label>
+      <input id="volume" type="range" min="0" max="100" step="1" value="24" />
+      <label for="quantity">鱼群数量 <output id="amount"></output></label>
+      <input id="quantity" type="range" min="300" max="3000" step="100" />
+      <label for="slow">慢镜头 <input id="slow" type="checkbox" /></label>
+      <label for="tour">空闲一分钟后轮换海域 <input id="tour" type="checkbox" checked /></label>
+      <div class="keys">
+        <p>左键拖动引导鱼群，右键或双指拖动画面。滚轮或双指缩放，点击顶部倍率复位。</p>
+        <p><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd> 互动方式　<kbd>←</kbd><kbd>→</kbd> 切换海域</p>
+        <p><kbd>Space</kbd> 拍照　<kbd>A</kbd> 相册　<kbd>H</kbd> 隐藏界面　<kbd>M</kbd> 声音</p>
+        <p><kbd>G</kbd> 开始或结束追光。拖动引导发光的鱼群穿过五道气泡环，唤来海豚。</p>
+        <p>长按快门或按 <kbd>R</kbd> 录制 8 秒无声短片。再按 <kbd>R</kbd> 提前结束。</p>
+      </div>
+    </dialog>
+    <dialog id="book" aria-label="摄影手册">
+      <div class="dialog-title">
+        <div class="tabs">
+          <button id="diary" aria-pressed="true">拍摄图鉴 <span id="stamps"></span></button>
+          <button id="roll" aria-pressed="false">我的相册 <span id="photos"></span></button>
+        </div>
+        <button class="round close" aria-label="关闭"><svg><use href="#i-close"/></svg></button>
+      </div>
+      <div id="pages"></div>
+    </dialog>
+    <dialog id="viewer" aria-label="照片">
+      <div class="dialog-title"><h2 id="caption"></h2><button class="round close" aria-label="关闭"><svg><use href="#i-close"/></svg></button></div>
+      <img id="print" alt="拍下的水下照片"/>
+      <video id="movie" autoplay loop muted playsinline controls hidden></video>
+      <div class="print-bar"><span id="date"></span>
+        <button id="remove">删除</button>
+        <a id="download" download><svg><use href="#i-download"/></svg><span id="save-label">保存照片</span></a>
+      </div>
+    </dialog>
     <script type="module" src="./src/app.js"></script>
   </body>
 </html>

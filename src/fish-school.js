@@ -1,352 +1,390 @@
-import { Vector3 } from "three";
-import { lagoonDirection, planetConfig } from "./config.js";
-import { sampleCrustRadiusVec } from "./world/planet-field.js";
+import { MathUtils, Vector3 } from "three";
+import { createRandom } from "./random.js";
+import { createSketch } from "./sketch.js";
+import { createChase } from "./chase.js";
 
-export const MAX_FISH = 240;
-export const MIN_FISH_DISTANCE = 0.68;
-const MIN_DISTANCE_SQUARED = MIN_FISH_DISTANCE ** 2;
-const SLOT_DISTANCE_SQUARED = 0.75 ** 2;
-const FIXED_STEP = 1 / 45;
-const TOP = planetConfig.seaRadius - planetConfig.swimSurfaceClearance;
-const CRUISE = TOP - 0.26;
-const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+export const MAX_FISH = 3000;
+const TAU = 2 * Math.PI;
+const step = 1 / 40;
+const { sin, cos, sqrt, min, max } = Math;
+const { clamp, smoothstep } = MathUtils;
 
-function oceanPoint(direction, radius, target) {
-  const floor = sampleCrustRadiusVec(direction) + planetConfig.swimBottomClearance;
-  if (floor > TOP - 0.015) return false;
-  target.copy(direction).multiplyScalar(Math.max(floor, Math.min(radius, TOP)));
-  return true;
+// Local neighbourhoods, at most 27 adjacent cells per swimmer. A snapshot of
+// the school is read before any velocities or positions are integrated.
+const cell = 0.85;
+const stride = 64;
+function bin(p) {
+  return (
+    Math.floor(p.x / cell) +
+    32 +
+    (Math.floor(p.y / cell) + 32) * stride +
+    (Math.floor(p.z / cell) + 32) * stride * stride
+  );
 }
-
-function isInWater(point, direction) {
-  const radius = point.length();
-  direction.copy(point).multiplyScalar(1 / radius);
-  return radius <= TOP + 1e-7 && radius >= sampleCrustRadiusVec(direction) + planetConfig.swimBottomClearance - 1e-7;
-}
-
-function waterPath() {
-  const point = new Vector3();
-  return (start, end) => {
-    const samples = Math.ceil(start.distanceTo(end) / 0.48);
-    for (let i = 1; i < samples; i += 1) {
-      point.copy(start).lerp(end, i / samples).normalize();
-      if (point.lengthSq() < 0.5 || sampleCrustRadiusVec(point) + planetConfig.swimBottomClearance > TOP - 0.015) return false;
-    }
-    return true;
-  };
-}
-
-function createNavigation() {
-  const nodes = [];
-  const direction = new Vector3();
-  const canSwim = waterPath();
-  const sampleCount = 960;
-  for (let i = 0; i < sampleCount; i += 1) {
-    const y = 1 - (i + 0.5) * 2 / sampleCount;
-    const ring = Math.sqrt(1 - y * y);
-    direction.set(Math.cos(i * GOLDEN_ANGLE) * ring, y, Math.sin(i * GOLDEN_ANGLE) * ring);
-    const point = new Vector3();
-    if (oceanPoint(direction, CRUISE, point)) nodes.push({ point, neighbors: [] });
-  }
-  for (let i = 0; i < nodes.length; i += 1) {
-    for (let j = i + 1; j < nodes.length; j += 1) {
-      const distance = nodes[i].point.distanceTo(nodes[j].point);
-      if (distance > 3 || !canSwim(nodes[i].point, nodes[j].point)) continue;
-      nodes[i].neighbors.push([j, distance]);
-      nodes[j].neighbors.push([i, distance]);
-    }
-  }
-
-  function routesTo(center) {
-    const distances = new Float64Array(nodes.length).fill(Infinity);
-    const done = new Uint8Array(nodes.length);
-    for (let i = 0; i < nodes.length; i += 1) {
-      const distance = nodes[i].point.distanceTo(center);
-      if (distance <= 3.5 && canSwim(nodes[i].point, center)) distances[i] = distance;
-    }
-    for (let step = 0; step < nodes.length; step += 1) {
-      let closest = -1;
-      let distance = Infinity;
-      for (let i = 0; i < nodes.length; i += 1) {
-        if (done[i] || distances[i] >= distance) continue;
-        closest = i;
-        distance = distances[i];
-      }
-      if (closest < 0) break;
-      done[closest] = 1;
-      for (const [neighbor, length] of nodes[closest].neighbors) {
-        if (distance + length >= distances[neighbor]) continue;
-        distances[neighbor] = distance + length;
-      }
-    }
-    return distances;
-  }
-
-  function pathTo(start, slot) {
-    if (canSwim(start, slot)) return [slot];
-    const open = new Set();
-    const traveled = new Float64Array(nodes.length).fill(Infinity);
-    const estimate = new Float64Array(nodes.length);
-    const previous = new Int32Array(nodes.length).fill(-1);
-    for (let i = 0; i < nodes.length; i += 1) {
-      const point = nodes[i].point;
-      estimate[i] = point.distanceTo(slot);
-      const distance = start.distanceTo(point);
-      if (distance > 3.6 || !canSwim(start, point)) continue;
-      traveled[i] = distance;
-      open.add(i);
+const adjacent = [];
+for (let z = -1; z <= 1; z++)
+  for (let y = -1; y <= 1; y++)
+    for (let x = -1; x <= 1; x++) {
+      adjacent.push(x + y * stride + z * stride * stride);
     }
 
-    while (open.size) {
-      let current = -1;
-      let cost = Infinity;
-      for (const index of open) {
-        const projected = traveled[index] + estimate[index];
-        if (projected >= cost) continue;
-        current = index;
-        cost = projected;
-      }
-      open.delete(current);
-      const node = nodes[current];
-      if (estimate[current] < 3.5 && canSwim(node.point, slot)) {
-        const path = [slot];
-        for (let i = current; i >= 0; i = previous[i]) path.push(nodes[i].point);
-        return path.reverse();
-      }
-      for (const [neighbor, length] of node.neighbors) {
-        const distance = traveled[current] + length;
-        if (distance >= traveled[neighbor]) continue;
-        traveled[neighbor] = distance;
-        previous[neighbor] = current;
-        open.add(neighbor);
-      }
-    }
-    return [slot];
-  }
-
-  function openWater(point) {
-    const unit = point.clone().normalize();
-    const anchor = new Vector3();
-    if (oceanPoint(unit, point.length(), anchor)) return anchor;
-    let best = null;
-    let limit = 2.15 ** 2;
-    for (const node of nodes) {
-      const distance = node.point.distanceToSquared(point);
-      if (distance >= limit) continue;
-      best = node.point;
-      limit = distance;
-    }
-    return best?.clone() ?? null;
-  }
-
-  return { canSwim, routesTo, pathTo, openWater, nodes };
-}
-
-export function createFishSchool(initialCount) {
-  const navigation = createNavigation();
+export function createSchool(count, aspect, focal, floorAt) {
+  const random = createRandom(28721);
   const fish = [];
-  const homeCenter = navigation.openWater(lagoonDirection.clone().multiplyScalar(CRUISE));
-  const homeSlots = formation(homeCenter, MAX_FISH + 16, navigation);
-  const spawnPoints = [...homeSlots, ...navigation.nodes.map(({ point }) => point)];
-  const up = new Vector3();
-  const goal = new Vector3();
-  const steering = new Vector3();
-  const separation = new Vector3();
-  const nextPosition = new Vector3();
-  const movement = new Vector3();
-  const acceptedStep = new Vector3();
-  const offset = new Vector3();
-  const side = new Vector3();
-  const normal = new Vector3();
-  const intent = new Vector3();
-  let destination = null;
-  let destinationSlots = null;
-  let elapsed = 0;
+  const bins = new Int32Array(stride ** 3);
+  const links = new Int32Array(MAX_FISH);
+  const trail = [];
+  const waves = [];
+  const sketch = createSketch();
+  const chase = createChase(focal);
+  let eddy = null;
+  let time = 0;
   let accumulator = 0;
-  let nextShortcut = 0;
+  let width = 0;
+  let habitat = 0;
+  let flow = 0;
+  let split = 0;
+  let fold = 0;
+  let feedingRadius = 1;
+  const goal = new Vector3();
+  const stream = new Vector3();
+  const repel = new Vector3();
+  const align = new Vector3();
+  const centre = new Vector3();
+  const dv = new Vector3();
 
-  function assignFormation() {
-    const slots = destinationSlots.slice(0, fish.length);
-    // Give the closest fish first choice and reserve each position only once.
-    const order = [...fish].sort((a, b) => a.position.distanceToSquared(destination) - b.position.distanceToSquared(destination));
-    for (const swimmer of order) {
-      let index = 0;
-      let distance = Infinity;
-      for (let i = 0; i < slots.length; i += 1) {
-        const squared = slots[i].distanceToSquared(swimmer.position);
-        if (squared >= distance) continue;
-        index = i;
-        distance = squared;
+  function aboveReef(p) {
+    if (floorAt && p.z < -1.8 && p.y < 2.1) p.y = max(p.y, floorAt(p.x, p.z) + 0.52);
+  }
+
+  function resize(aspect) {
+    const old = width;
+    width = clamp(9 * aspect, 4.1, 21);
+    if (old)
+      for (const f of fish) {
+        f.pos.x *= width / old;
+        f.previous.x *= width / old;
+        f.path.x *= width / old;
+        aboveReef(f.pos);
+        f.previous.y = f.pos.y;
       }
-      swimmer.slot = slots.splice(index, 1)[0];
-      swimmer.path = navigation.pathTo(swimmer.position, swimmer.slot);
-      swimmer.waypoint = 0;
+  }
+
+  // The current folds from a long ribbon to a rolling bait ball. Swimmers
+  // follow the tangent, with enough freedom to break away and rejoin.
+  function channel(f, a, t, out) {
+    const w = width * (0.74 - 0.44 * flow);
+    const bend = sin(a + t * 0.16);
+    const angle = a + (0.52 - flow * 0.36) * bend;
+    const s = sin(angle),
+      c = cos(angle);
+    const lift = sin(t * 0.31 + f.lane * 0.63);
+    const y =
+      s * (2.8 - fold * 2.68 - flow * 1.43) +
+      c * (1.42 + 1.1 * sin(t * 0.21)) +
+      sin(angle * 2 + t * 0.27 - 0.7) * (1.43 - flow * 1.1);
+    const radial = (1.52 + 0.48 * sin(3 * angle - t * 0.45)) * (0.88 + 0.88 * flow);
+    const branch = f.lane < 2 ? 1 : -1;
+    out.set(
+      c * (w + f.u * radial) +
+        width * (0.105 * sin(t * 0.23) + 0.122 * sin(2 * angle + t * 0.17)) +
+        split * branch * 1.9 * s,
+      y +
+        f.v * radial +
+        0.62 * lift +
+        0.45 * cos(angle * 3 + t * 0.24) +
+        split * branch * (2.44 + 1.1 * sin(angle + t * 0.4)),
+      -0.7 + 3.65 * s + f.r * 2.8 + 1.1 * sin(t * 0.3 + 2 * angle + f.lane * 0.42),
+    );
+    if (f.lane < 0.25) {
+      out.x = width * (1.36 * cos(a) + 0.09 * f.u);
+      out.y = -3.2 + 1.86 * sin(t * 0.35 + a * 2) + f.v;
+      out.z = 1.4 + 6.8 * sin(a) + f.r;
+    }
+    return out;
+  }
+
+  function setCount(n) {
+    n = clamp(Math.round(n), 0, MAX_FISH);
+    feedingRadius = Math.max(0.9, Math.cbrt(n / 1100));
+    fish.length = min(fish.length, n);
+    const bell = () => (random() + random() + random() - 1.5) * 1.4;
+    while (fish.length < n) {
+      const f = {
+        pos: new Vector3(),
+        vel: new Vector3(),
+        steer: new Vector3(),
+        facing: new Vector3(),
+        path: new Vector3(),
+        previous: new Vector3(),
+        heading: new Vector3(),
+        correction: new Vector3(),
+        u: bell(),
+        v: bell(),
+        r: bell(),
+        lane: random() * 4,
+        a: TAU * random(),
+        phase: TAU * random(),
+        size: 0.37 + 0.39 * random() ** 2,
+        pace: 0.88 + random() * 0.23,
+        bank: 0,
+        flare: 0,
+        seed: random(),
+      };
+      channel(f, f.a, time, f.pos);
+      aboveReef(f.pos);
+      f.previous.copy(f.pos);
+      f.path.copy(f.pos);
+      channel(f, f.a + 0.03, time, f.vel)
+        .sub(f.pos)
+        .normalize();
+      f.facing.copy(f.vel);
+      f.heading.copy(f.facing);
+      f.previousPhase = f.phase;
+      f.previousBank = f.previousFlare = 0;
+      f.vel.multiplyScalar(2.15 * f.pace);
+      fish.push(f);
     }
   }
 
-  function setCount(count) {
-    fish.length = Math.min(count, fish.length);
-    while (fish.length < count) {
-      const index = fish.length;
-      const home = homeSlots[index];
-      const unoccupied = point => fish.every(other => other.position.distanceToSquared(point) >= MIN_DISTANCE_SQUARED);
-      const spawn = unoccupied(home) ? home : spawnPoints.find(unoccupied);
-      const up = spawn.clone().normalize();
-      const heading = new Vector3(0, 1, 0).cross(up).normalize();
-      fish.push({
-        home, position: spawn.clone(), velocity: new Vector3(), heading,
-        slot: home, path: navigation.pathTo(spawn, home), waypoint: 0, phase: index * GOLDEN_ANGLE,
-      });
-    }
-    if (destination && count) assignFormation();
-  }
-
-  function summon(point) {
-    const target = navigation.openWater(point);
-    if (!target) return null;
-    const slots = formation(target, MAX_FISH, navigation);
-    if (slots.length < MAX_FISH) return null;
-    destination = target;
-    destinationSlots = slots;
-    assignFormation();
-    return destination;
-  }
-
-  function clearTarget() {
-    destination = null;
-    destinationSlots = null;
-    for (const swimmer of fish) {
-      swimmer.slot = swimmer.home;
-      swimmer.path = navigation.pathTo(swimmer.position, swimmer.home);
-      swimmer.waypoint = 0;
+  function touch(tool, x, y) {
+    sketch.clear();
+    if (tool === "feed") {
+      eddy = null;
+      const last = trail.at(-1);
+      if (last && (last.x - x) ** 2 + (last.y - y) ** 2 < 0.19) last.born = time;
+      else {
+        trail.push({ x, y, born: time });
+        if (trail.length > 42) trail.shift();
+      }
+    } else if (tool === "vortex") {
+      trail.length = 0;
+      const recent = eddy && time - eddy.born < 0.36;
+      eddy = { x, y, born: time, started: recent ? eddy.started : time };
+    } else {
+      eddy = null;
+      trail.length = 0;
+      waves.push({ x, y, born: time });
+      if (waves.length > 6) waves.shift();
     }
   }
 
-  function tryMove(swimmer, step) {
-    const position = swimmer.position;
-    nextPosition.copy(position).add(step);
-    normal.copy(nextPosition).normalize();
-    const floor = sampleCrustRadiusVec(normal) + planetConfig.swimBottomClearance;
-    if (floor > TOP) return false;
-    nextPosition.setLength(Math.max(floor, Math.min(nextPosition.length(), TOP)));
-    acceptedStep.subVectors(nextPosition, position);
-    const lengthSquared = acceptedStep.lengthSq();
-    if (lengthSquared < 1e-9 || lengthSquared > 0.19 ** 2) return false;
-    const reachSquared = (MIN_FISH_DISTANCE + Math.sqrt(lengthSquared)) ** 2;
-    // Check the swept segment against every fish at its current accepted position.
-    for (const other of fish) {
-      if (other === swimmer) continue;
-      offset.subVectors(other.position, position);
-      if (offset.lengthSq() > reachSquared) continue;
-      const nearest = Math.min(1, Math.max(0, offset.dot(acceptedStep) / lengthSquared));
-      if (offset.addScaledVector(acceptedStep, -nearest).lengthSq() < MIN_DISTANCE_SQUARED) return false;
-    }
-    swimmer.position.copy(nextPosition);
-    swimmer.velocity.copy(acceptedStep).multiplyScalar(1 / FIXED_STEP);
-    return true;
+  function clear() {
+    trail.length = waves.length = 0;
+    sketch.clear();
+    eddy = null;
   }
 
-  function tick() {
-    elapsed += FIXED_STEP;
-    const shortcut = elapsed >= nextShortcut;
-    if (shortcut) nextShortcut = elapsed + 0.45;
-
-    for (const swimmer of fish) {
-      const { position, velocity, path } = swimmer;
-      const last = path.length - 1;
-      if (swimmer.waypoint < last) {
-        if (shortcut && navigation.canSwim(position, swimmer.slot)) swimmer.waypoint = last;
-        else if (position.distanceToSquared(path[swimmer.waypoint]) < 1.15 ** 2 &&
-          navigation.canSwim(position, path[swimmer.waypoint + 1])) swimmer.waypoint += 1;
+  function flock(i, f) {
+    const id = bin(f.pos);
+    align.set(0, 0, 0);
+    centre.set(0, 0, 0);
+    repel.set(0, 0, 0);
+    f.correction.set(0, 0, 0);
+    let n = 0;
+    for (let k = 0; k < adjacent.length; k++) {
+      for (let j = bins[id + adjacent[k]]; j >= 0; j = links[j]) {
+        if (j === i) continue;
+        const other = fish[j];
+        dv.subVectors(f.pos, other.pos);
+        const d2 = dv.lengthSq();
+        if (d2 > cell * cell) continue;
+        if (d2 < 0.54) {
+          // More clearance nose-to-tail than between parallel flanks.
+          const distance = sqrt(d2 + 0.000001);
+          const along = (Math.abs(dv.dot(f.facing)) + Math.abs(dv.dot(other.facing))) / distance;
+          const safe = 0.17 + (other.size + f.size) * 0.16 + 0.148 * along;
+          if (distance < safe) repel.addScaledVector(dv, 2.55 * (safe / distance - 1));
+          // A brief positional correction keeps close passes from collapsing
+          // into the same point before steering has time to turn either fish.
+          const core = (other.size + f.size) * (0.15 + 0.029 * along * along);
+          if (distance < core) f.correction.addScaledVector(dv, 0.5 * (core / distance - 1));
+        }
+        align.add(other.vel);
+        centre.add(other.pos);
+        n++;
       }
-      goal.copy(path[swimmer.waypoint]);
-      up.copy(position).normalize();
-      if (swimmer.waypoint === last && position.distanceToSquared(goal) < 1) {
-        const sway = destination ? 0.16 : 0.4;
-        side.set(up.z, 0, -up.x).normalize();
-        goal.addScaledVector(side, Math.sin(elapsed * 1.35 + swimmer.phase) * sway);
-        goal.addScaledVector(steering.crossVectors(up, side), Math.cos(elapsed * 1.35 + swimmer.phase) * sway);
-        if (!isInWater(goal, normal)) goal.copy(swimmer.slot);
-      }
+    }
+    if (n) {
+      centre.multiplyScalar(1 / n).sub(f.pos);
+      f.steer.lerp(align.multiplyScalar(1 / n), 0.32).addScaledVector(centre, 0.58);
+      f.steer.addScaledVector(repel.clampLength(0, 1.6), 2.3);
+    }
+  }
 
-      steering.copy(goal).addScaledVector(up, -goal.dot(up));
-      steering.addScaledVector(up, (goal.length() - position.length()) * 1.4).multiplyScalar(2.35).clampLength(0, 5.7);
-      intent.copy(steering).normalize();
-      const traveling = position.distanceToSquared(goal) > 0.75 ** 2;
-      separation.set(0, 0, 0);
-      for (const other of fish) {
-        if (other === swimmer) continue;
-        offset.subVectors(position, other.position);
-        const squared = offset.lengthSq();
-        if (squared >= 0.99 ** 2) continue;
-        const distance = Math.sqrt(squared);
-        if (traveling) offset.addScaledVector(intent, -0.9 * Math.min(0, offset.dot(intent)));
-        separation.addScaledVector(offset, 6.3 * (0.99 - distance) / distance);
-      }
-      steering.add(separation).clampLength(0, 6.2);
-      velocity.lerp(steering, 0.18);
-      movement.copy(velocity).multiplyScalar(FIXED_STEP);
-      if (movement.lengthSq() < 1e-9) continue;
+  function interact(f) {
+    const p = f.pos;
+    if (trail.length && f.lane > 1.23) {
+      // Each fish intercepts a different piece of the moving food ribbon.
+      const j = Math.floor(f.seed * trail.length);
+      const pt = trail[j];
+      const age = time - pt.born;
+      const a = time * 1.55 + f.seed * TAU;
+      const dx = pt.x - p.x,
+        dy = pt.y - p.y;
+      const reach = 10 + 2.35 * f.lane;
+      const strength = (1 - smoothstep(age, 2.55, 5.3)) * (1 - smoothstep(dx * dx + dy * dy, 20, reach ** 2));
+      const size = feedingRadius;
+      goal.set(
+        dx + (f.u * 1.46 + cos(a) * 1.26) * size,
+        dy + (f.v * 1.4 + sin(a)) * size - age * 0.17,
+        f.r * 2.7 * size - p.z,
+      );
+      f.steer.lerp(goal.multiplyScalar(1.95).clampLength(0, 7.8), strength * 0.91);
+      if (dx * dx + dy * dy < 4) f.flare = max(f.flare, strength * 0.7);
+    }
+    if (eddy) {
+      const age = time - eddy.born;
+      const x = p.x - eddy.x,
+        y = p.y - eddy.y;
+      const len = sqrt(x * x + y * y) + 0.01;
+      const pull = clamp((len - (2.5 + f.u * 1.6)) * 2.2, -4, 7);
+      const twist = 5.9 * f.pace;
+      goal.set((-y * twist - x * pull) / len, (x * twist - y * pull) / len, 1.45 * (f.r * 2.7 - p.z));
+      f.steer.lerp(goal, (1 - smoothstep(age, 2.3, 5.7)) * (1 - smoothstep(len, 10, 19)));
+      if (len < 5 && age < 2.5) f.flare = max(0.5, f.flare);
+    }
+    for (const wave of waves) {
+      const age = time - wave.born;
+      const x = p.x - wave.x,
+        y = p.y - wave.y;
+      const len = sqrt(x * x + y * y);
+      const front = len - 8.6 * age;
+      if (front > 1.3 || front < -4.6) continue;
+      const power = (1 - smoothstep(len, 3, 12)) * (1 - smoothstep(Math.abs(front), 1.1, 4.6));
+      f.steer.addScaledVector(goal.set(x, y, f.r * 0.8).normalize(), 14 * power);
+      f.flare = max(f.flare, power);
+    }
+  }
 
-      let moved = tryMove(swimmer, movement);
-      if (!moved && traveling) {
-        const turn = Math.sin(swimmer.phase + Math.floor(elapsed * 1.5) * 0.7) >= 0 ? 1 : -1;
-        const altitude = Math.sin(swimmer.phase + 1.7) >= 0 ? 1 : -1;
-        for (const angle of [0.36, -0.36, 0.93, -0.93, 1.64, -1.64]) {
-          side.copy(intent).applyAxisAngle(up, angle * turn).multiplyScalar(0.077);
-          if (tryMove(swimmer, side) ||
-            tryMove(swimmer, side.addScaledVector(up, altitude * 0.069)) ||
-            tryMove(swimmer, side.addScaledVector(up, -altitude * 0.138))) {
-            moved = true;
-            break;
-          }
+  function tick(visitors) {
+    time += step;
+    sketch.update(step);
+    chase.tick(step, fish, width);
+    flow = smoothstep(-cos(time * 0.223 + habitat * 0.5), -0.11, 1);
+    split = smoothstep(sin(time * 0.305 - 0.9 + habitat * 1.77), 0.07, 0.96) * (1 - flow);
+    fold = smoothstep(-cos(time * 0.37 + habitat * 2.1), -0.3, 0.84) * (1 - flow);
+    while (trail.length && time - trail[0].born > 5.3) trail.shift();
+    while (waves.length && time - waves[0].born > 2) waves.shift();
+    if (eddy && time - eddy.born > 5.7) eddy = null;
+    bins.fill(-1);
+    for (let i = 0; i < fish.length; i++) {
+      const id = bin(fish[i].pos);
+      links[i] = bins[id];
+      bins[id] = i;
+    }
+
+    for (let i = 0; i < fish.length; i++) {
+      const f = fish[i],
+        p = f.pos;
+      f.previousFlare = f.flare;
+      f.flare *= 0.951;
+      const da = step * f.pace * (0.27 + flow * 0.21) * (habitat === 2 ? 0.79 : 1);
+      f.a += da;
+      channel(f, f.a, time, goal);
+      // Reuse the previous sample of the current. This includes the drift
+      // of the shoal itself when branches part or the bait ball contracts.
+      stream
+        .subVectors(goal, f.path)
+        .multiplyScalar(1 / step)
+        .clampLength(1.3, 4.4);
+      f.path.copy(goal);
+      f.steer.subVectors(goal, p).multiplyScalar(0.98).clampLength(0, 4.1).add(stream);
+      f.steer.y += sin(f.seed * TAU + time * 1.8) * 0.28;
+      f.steer.z += cos(f.seed * 3 + time * 1.1) * 0.32;
+      // Round the ends of a turn in depth instead of pitching vertically
+      // when the horizontal flow momentarily slows. Escape dives stay free.
+      const climb = 0.56 + 0.74 * sqrt(f.steer.x ** 2 + f.steer.z ** 2);
+      f.steer.y = clamp(f.steer.y, -climb, climb);
+      interact(f);
+      sketch.follow(f, goal, focal);
+      if (chase.active && i < chase.size) chase.steer(i, f, goal, time);
+      flock(i, f);
+      // Track the same swell as the eelgrass, with the school swimming
+      // under its own power. Look ahead before descending onto a ledge.
+      const swell =
+        0.69 * sin(0.91 * time + 0.24 * p.x + 0.26 * p.z - 0.27 * p.y) +
+        0.35 * sin(1.67 * time + 0.56 * p.x - 0.38 * p.z - 0.2 * p.y);
+      f.steer.x += 0.23 * swell;
+      if (floorAt && p.z < -1.8 && p.y < 2.1) {
+        const clearance = p.y + 0.28 * f.vel.y - floorAt(p.x + 0.28 * f.vel.x, p.z + 0.28 * f.vel.z);
+        if (clearance < 1.58) {
+          const lift = 1 - smoothstep(clearance, -0.4, 1.58);
+          f.steer.y += 6.6 * lift;
+          f.steer.z += 5.5 * lift;
         }
       }
-      if (!moved) velocity.set(0, 0, 0);
-      else swimmer.heading.lerp(steering.copy(velocity).normalize(), 0.23).normalize();
+
+      // Bow wave and a wake behind the passage of a larger animal.
+      for (const body of visitors) {
+        dv.subVectors(p, body);
+        const distance = dv.lengthSq();
+        if (distance >= body.radius ** 2) continue;
+        const weight = 1 - sqrt(distance) / body.radius;
+        dv.x *= 0.45;
+        f.steer.addScaledVector(dv.normalize(), 16 * weight);
+        f.flare = max(f.flare, weight);
+      }
+      if (Math.abs(p.y) > 7.8) f.steer.y -= 4 * (p.y - clamp(p.y, -7.8, 7.8));
+      if (Math.abs(p.x) > width * 1.1) f.steer.x -= 3 * (p.x - clamp(p.x, -width, width));
+      f.steer.clampLength(0.7, 9.8);
+    }
+    for (const f of fish) {
+      f.previous.copy(f.pos);
+      f.heading.copy(f.facing);
+      f.previousBank = f.bank;
+      f.previousPhase = f.phase;
+      f.vel.lerp(f.steer, 0.145);
+      f.pos.addScaledVector(f.vel, step).add(f.correction.clampLength(0, 0.071));
+      const speed = f.vel.length();
+      dv.copy(f.vel).normalize();
+      const turn = dv.x * f.facing.z - dv.z * f.facing.x;
+      f.bank += (clamp(2.3 * turn, -0.88, 0.88) - f.bank) * 0.22;
+      f.facing.lerp(dv, 0.29).normalize();
+      f.phase += step * (6.9 + min(speed, 8) * 2.55);
     }
   }
 
-  function update(dt) {
-    accumulator += Math.min(dt, 0.09);
-    while (accumulator >= FIXED_STEP) {
-      tick();
-      accumulator -= FIXED_STEP;
+  function update(dt, visitors = []) {
+    accumulator += min(dt, 0.1);
+    while (accumulator >= step) {
+      tick(visitors);
+      accumulator -= step;
     }
   }
 
-  setCount(initialCount);
-  return { fish, summon, clearTarget, setCount, update, get destination() { return destination; } };
-}
-
-function formation(center, count, navigation) {
-  const points = [];
-  const up = center.clone().normalize();
-  const east = new Vector3(0, 1, 0).cross(up).normalize();
-  if (east.lengthSq() < 0.5) east.set(1, 0, 0);
-  const north = new Vector3().crossVectors(up, east);
-  const direction = new Vector3();
-  const point = new Vector3();
-
-  for (let i = 0; i < 1900 && points.length < count; i += 1) {
-    const spread = Math.min(1.42, 0.46 * Math.sqrt(i) / center.length());
-    const angle = i * GOLDEN_ANGLE;
-    direction.copy(up).multiplyScalar(Math.cos(spread))
-      .addScaledVector(east, Math.cos(angle) * Math.sin(spread))
-      .addScaledVector(north, Math.sin(angle) * Math.sin(spread));
-    const depth = i === 0 ? center.length() : center.length() + ((i % 4) - 1.5) * 0.37;
-    if (!oceanPoint(direction, depth, point) || !navigation.canSwim(center, point)) continue;
-    if (points.every(slot => slot.distanceToSquared(point) >= SLOT_DISTANCE_SQUARED)) points.push(point.clone());
-  }
-
-  if (points.length < count) {
-    const distances = navigation.routesTo(center);
-    const near = navigation.nodes.map((node, index) => ({ point: node.point, distance: distances[index] }))
-      .filter(({ distance }) => Number.isFinite(distance)).sort((a, b) => a.distance - b.distance);
-    for (const { point } of near) {
-      if (points.length === count) break;
-      if (points.every(slot => slot.distanceToSquared(point) >= SLOT_DISTANCE_SQUARED)) points.push(point);
-    }
-  }
-  return points;
+  resize(aspect);
+  setCount(count);
+  return {
+    fish,
+    trail,
+    waves,
+    sketch,
+    chase,
+    update,
+    touch,
+    clear,
+    setCount,
+    resize,
+    setHabitat(index) {
+      habitat = index;
+      clear();
+      for (const f of fish) {
+        aboveReef(f.pos);
+        f.previous.y = f.pos.y;
+      }
+    },
+    get time() {
+      return time;
+    },
+    get eddy() {
+      return eddy;
+    },
+    get blend() {
+      return accumulator / step;
+    },
+    get width() {
+      return width;
+    },
+  };
 }
