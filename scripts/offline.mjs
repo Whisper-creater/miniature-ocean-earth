@@ -5,6 +5,7 @@ import { build } from "vite";
 // embeds the same modules and media for browsers opened directly via file:.
 const { output } = await build({
   configFile: false,
+  resolve: { dedupe: ["three"] },
   base: "./",
   build: {
     write: false,
