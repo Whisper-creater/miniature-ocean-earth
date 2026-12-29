@@ -1,11 +1,12 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { build } from "vite";
+import site from "../vite.config.js";
 
 // The regular Pages build keeps separate, cacheable assets. A second build
 // embeds the same modules and media for browsers opened directly via file:.
 const { output } = await build({
   configFile: false,
-  resolve: { dedupe: ["three"] },
+  resolve: site.resolve,
   base: "./",
   build: {
     write: false,
